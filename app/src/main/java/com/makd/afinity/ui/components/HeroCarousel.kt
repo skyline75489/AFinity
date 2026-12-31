@@ -1,5 +1,6 @@
 package com.makd.afinity.ui.components
 
+import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Bitmap
 import androidx.annotation.DrawableRes
@@ -146,6 +147,24 @@ internal const val LIGHT_BACKGROUND_LUMINANCE = 0.5f
 
 private const val HeroToneSampleWidth = 160
 private const val HeroCenteredToneWidthFraction = 0.7f
+
+// Devices with 4 GB or less of physical RAM (MemTotal is lower than the marketed
+// capacity) get the next lower hero artwork bucket to cut decode work and memory use.
+private const val LowRamThresholdBytes = 4L * 1024 * 1024 * 1024
+private const val LowRamHeroBackdropMaxWidthPx = 960
+
+@Composable
+private fun rememberLowRamHeroBackdropMaxWidthPx(): Int? {
+    val context = LocalContext.current
+    return remember(context) {
+        val activityManager = context.getSystemService(ActivityManager::class.java)
+        val memoryInfo = ActivityManager.MemoryInfo()
+        activityManager.getMemoryInfo(memoryInfo)
+        val isLowRam = activityManager.isLowRamDevice || memoryInfo.totalMem <= LowRamThresholdBytes
+        if (isLowRam) LowRamHeroBackdropMaxWidthPx else null
+    }
+}
+
 private val HeroDarkText = Color(0xFF111111)
 private val HeroTextShadowBlur = 6.dp
 private const val HeroTextShadowAlpha = 0.45f
@@ -661,6 +680,7 @@ internal fun HeroCarouselAutoScrollAndPrefetch(
     }
 
     val originalImages = LocalOriginalImages.current
+    val backdropMaxWidthPx = rememberLowRamHeroBackdropMaxWidthPx()
     LaunchedEffect(
         pagerState.currentPage,
         items,
@@ -668,6 +688,7 @@ internal fun HeroCarouselAutoScrollAndPrefetch(
         logoHeightPx,
         artworkSize,
         originalImages,
+        backdropMaxWidthPx,
     ) {
         if (items.size < 2) return@LaunchedEffect
         val current = pagerState.currentPage
@@ -688,18 +709,26 @@ internal fun HeroCarouselAutoScrollAndPrefetch(
             }
             val artworkUrl = heroArtworkUrl(item)
             if (artworkSize != null && artworkUrl != null) {
+                val artworkWidthPx =
+                    backdropMaxWidthPx?.let { minOf(artworkSize.width, it) } ?: artworkSize.width
+                val artworkHeightPx =
+                    if (artworkWidthPx == artworkSize.width) {
+                        artworkSize.height
+                    } else {
+                        (artworkSize.height.toLong() * artworkWidthPx / artworkSize.width).toInt()
+                    }
                 val artworkData =
                     if (originalImages) originalImageUrl(artworkUrl)
                     else
                         optimizedImageUrl(
                             artworkUrl,
-                            artworkSize.width,
-                            heightPx = artworkSize.height,
+                            artworkWidthPx,
+                            heightPx = artworkHeightPx,
                         )
                 val artworkRequest =
                     ImageRequest.Builder(context)
                         .data(artworkData)
-                        .size(artworkSize.width, artworkSize.height)
+                        .size(artworkWidthPx, artworkHeightPx)
                         .scale(Scale.FILL)
                         .precision(Precision.INEXACT)
                         .build()
@@ -719,6 +748,7 @@ internal fun HeroBackdrop(
     pagesKeptReady: Int = 1,
 ) {
     val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1f else -1f
+    val backdropMaxWidthPx = rememberLowRamHeroBackdropMaxWidthPx()
     HorizontalPager(
         state = pagerState,
         modifier = Modifier.fillMaxSize(),
@@ -738,6 +768,7 @@ internal fun HeroBackdrop(
                 height = height,
                 slide = slide,
                 onLoaded = onLoaded,
+                maxWidthPx = backdropMaxWidthPx,
                 modifier = heldInPlace.wrapContentWidth(Alignment.End),
             )
         } else {
@@ -749,6 +780,7 @@ internal fun HeroBackdrop(
                 blurHash = item.images.backdropBlurHash ?: item.images.primaryBlurHash,
                 targetWidth = screenWidthDp,
                 targetHeight = height,
+                maxWidthPx = backdropMaxWidthPx,
                 contentScale = ContentScale.Crop,
                 modifier =
                     heldInPlace
@@ -802,6 +834,7 @@ private fun HeroSplitArtwork(
     height: Dp,
     slide: () -> Float,
     onLoaded: () -> Unit,
+    maxWidthPx: Int?,
     modifier: Modifier = Modifier,
 ) {
     AsyncImage(
@@ -812,6 +845,7 @@ private fun HeroSplitArtwork(
         blurHash = item.images.backdropBlurHash ?: item.images.primaryBlurHash,
         targetWidth = width,
         targetHeight = height,
+        maxWidthPx = maxWidthPx,
         contentScale = ContentScale.Crop,
         alignment = HeroSplitArtworkAlignment,
         modifier =
@@ -885,6 +919,7 @@ private fun HeroCardCarousel(
     modifier: Modifier = Modifier,
 ) {
     val cardShape = MaterialTheme.shapes.extraLarge
+    val backdropMaxWidthPx = rememberLowRamHeroBackdropMaxWidthPx()
     val sidePadding = heroCardSidePadding(isLandscape, peek)
     val sideScale = if (peek) HeroPeekSideScale else 1f
 
@@ -929,6 +964,7 @@ private fun HeroCardCarousel(
                         blurHash = item.images.backdropBlurHash ?: item.images.primaryBlurHash,
                         targetWidth = cardWidth,
                         targetHeight = metrics.cardHeight,
+                        maxWidthPx = backdropMaxWidthPx,
                         contentScale = ContentScale.Crop,
                         modifier =
                             Modifier.fillMaxSize().drawWithContent {
